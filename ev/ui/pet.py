@@ -47,6 +47,7 @@ class DesktopPet(QWidget):
         self._drag_pos     = None
         self._home         = None
         self._last_code    = ""
+        self._last_image   = ""
         self._panel_h      = 0      # current panel height (animates toward _panel_target)
         self._panel_target = 0
         self._pos_anim     = None   # keeps QPropertyAnimation alive
@@ -76,6 +77,19 @@ class DesktopPet(QWidget):
             }
         """)
         self._code_edit.setGeometry(0, ROBOT_H, ROBOT_W, 0)
+
+        # --- image panel (hidden until an image arrives) ---
+        self._image_lbl = QLabel(self)
+        self._image_lbl.setScaledContents(True)
+        self._image_lbl.setStyleSheet("""
+            QLabel {
+                background-color: #1e1e2e;
+                border: none;
+                border-top: 1px solid #313244;
+            }
+        """)
+        self._image_lbl.setGeometry(0, ROBOT_H, ROBOT_W, 0)
+        self._image_lbl.hide()
 
         # --- "Copied" flash label ---
         self._copied_lbl = QLabel("✓ Copied to clipboard", self)
@@ -107,15 +121,24 @@ class DesktopPet(QWidget):
         self._tick += 1
 
         code = ev_state.get_code()
+        image_path = ev_state.get_image()
 
         # New code arrived
         if code and code != self._last_code:
             self._last_code = code
+            self._last_image = ""
             self._on_new_code(code)
 
-        # Code was cleared
-        elif not code and self._last_code:
+        # New image arrived
+        elif image_path and image_path != self._last_image:
+            self._last_image = image_path
             self._last_code = ""
+            self._on_new_image(image_path)
+
+        # Code or image was cleared
+        elif not code and not image_path and (self._last_code or self._last_image):
+            self._last_code = ""
+            self._last_image = ""
             self._panel_target = 0   # start collapsing
 
         # Animate panel height
@@ -143,6 +166,8 @@ class DesktopPet(QWidget):
     # ------------------------------------------------------------------ #
 
     def _on_new_code(self, code: str):
+        self._image_lbl.hide()
+        self._code_edit.show()
         self._code_edit.setPlainText(code)
         QApplication.clipboard().setText(code)
 
@@ -155,10 +180,21 @@ class DesktopPet(QWidget):
         target = QPoint(self.x(), screen.top() + 10)
         self._float_to(target, on_done=lambda: setattr(self, "_panel_target", CODE_H))
 
+    def _on_new_image(self, path: str):
+        self._code_edit.hide()
+        self._image_lbl.setPixmap(QPixmap(path))
+        self._image_lbl.show()
+
+        # Float to top, then start expanding
+        screen = QApplication.primaryScreen().availableGeometry()
+        target = QPoint(self.x(), screen.top() + 10)
+        self._float_to(target, on_done=lambda: setattr(self, "_panel_target", CODE_H))
+
     def _apply_panel_size(self):
         w = CODE_W if self._panel_h > 0 else ROBOT_W
         self.resize(w, ROBOT_H + self._panel_h)
         self._code_edit.setGeometry(0, ROBOT_H, w, self._panel_h)
+        self._image_lbl.setGeometry(0, ROBOT_H, w, self._panel_h)
 
     # ------------------------------------------------------------------ #
     #  Position animation                                                  #
@@ -243,7 +279,11 @@ class DesktopPet(QWidget):
             painter.drawPixmap(IMG_X, IMG_Y, scaled)
 
         # State / mode label
-        label = "CODING" if self._panel_h > 0 or self._panel_target > 0 else state.upper()
+        panel_open = self._panel_h > 0 or self._panel_target > 0
+        if panel_open:
+            label = "DRAWING" if self._last_image else "CODING"
+        else:
+            label = state.upper()
         font  = QFont("Arial", 7)
         painter.setFont(font)
         painter.setPen(QColor(180, 190, 210, 170))

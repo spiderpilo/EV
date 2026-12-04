@@ -1,24 +1,36 @@
 import re
+import shlex
 import signal
 import sys
 import threading
 
 from ev.wake_word.detector import WakeWordDetector
-from ev.audio.listener import AudioListener
+from ev.audio import aec
+from ev.audio.barge_in import BargeInMonitor
+from ev.audio.listener import build_listener
+from ev.audio.turn import looks_complete
+from ev.audio.vad import SileroVAD
 from ev.audio.stt import SpeechToText
 from ev.audio.speaker_verify import SpeakerVerifier
 from ev.vision.face_recognition import FaceRecognizer
-from ev.brain.llm import LLMBrain
+from ev.brain import load_brain
+from ev.brain.ollama import BrainError
+from ev.brain.router import CODE, PROJECT, SEARCH, route
 from ev.tts.synthesizer import TextToSpeech
-from ev.shell.executor import is_dangerous, run_command
-from ev.shell.shortcuts import match_shortcut
-from ev.search.web import is_search_query, search
+from ev.shell.executor import CMD_PATTERN, is_dangerous, run_command
+from ev.shell.shortcuts import exact_shortcut, match_shortcut
+from ev.search.chatgpt import ask_chatgpt
+from ev.codex import CodexError
+from ev.image.generator import ImageGenerator, is_image_query
+from ev.coding.service import CodingService
+from ev.coding.snippet import SnippetError, write_code
+from ev.coding.voice import CodingIntent, CodingVoice, is_affirmative, parse_coding_intent
 from ev.projects import PROJECT_TRIGGERS, list_projects, match_project, open_project
+from ev import config as cfg
 from ev.config import LISTEN_DURATION_SEC, TERMINAL_SYSTEM_PROMPT, INTRO_TRIGGERS, INTRO_SCRIPT
 from ev.logger import ConversationLogger
 from ev.ui import state as ev_state
 
-CMD_PATTERN  = re.compile(r"\[CMD:\s*(.+?)\]")
 CODE_PATTERN = re.compile(r"```(?:\w*\n)?([\s\S]*?)```")
 TERMINAL_KEYWORDS = ("terminal", "termin")
 EXIT_TRIGGERS = ("exit terminal", "exit", "quit", "stop", "leave terminal")
@@ -69,13 +81,13 @@ def handle_response(response, brain, tts, context):
 def select_project(listener, stt, tts):
     projects = list_projects()
     if not projects:
-        tts.speak("I couldn't find any projects in your Repos folder.")
+        tts.speak("I couldn't find any projects in your projects folder.")
         return
 
     print(f"  [PROJECTS] Found: {', '.join(projects)}")
     tts.speak("Which project?")
 
-    audio = listener.record(duration=LISTEN_DURATION_SEC)
+    audio = listener.record(duration=LISTEN_DURATION_SEC, preroll=tts.take_interrupt_audio())
     spoken = stt.transcribe(audio).strip()
     print(f"  [PROJECTS] You said: \"{spoken}\"")
 
@@ -99,7 +111,7 @@ def terminal_mode(listener, stt, speaker, brain, tts):
     tts.speak("Terminal mode activated.")
 
     while True:
-        audio = listener.record(duration=LISTEN_DURATION_SEC)
+        audio = listener.record(duration=LISTEN_DURATION_SEC, preroll=tts.take_interrupt_audio())
 
         is_owner, _ = speaker.verify(audio)
         if not is_owner:
@@ -163,12 +175,75 @@ def terminal_mode(listener, stt, speaker, brain, tts):
 _MAX_HISTORY_TURNS = 10  # keep last N user+assistant pairs
 
 
-def conversation_session(listener, stt, speaker, face, brain, tts, logger):
+def _ask_by_voice(prompt, listener, stt, speaker, tts) -> str:
+    """Speak a question and return the verified owner's transcribed answer ("" otherwise)."""
+    tts.speak(prompt)
+    audio = listener.record(duration=LISTEN_DURATION_SEC, preroll=tts.take_interrupt_audio())
+    is_owner, _ = speaker.verify(audio)
+    if not is_owner:
+        return ""
+    answer = stt.transcribe(audio)
+    print(f"  [CODING] Answer: \"{answer}\"")
+    return answer
+
+
+def _confirm_by_voice(prompt, listener, stt, speaker, tts) -> bool:
+    """Ask a yes/no question aloud. Only the verified owner's clear 'yes' counts."""
+    return is_affirmative(_ask_by_voice(prompt, listener, stt, speaker, tts))
+
+
+def _run_shortcut(text, shortcut, tts, logger) -> None:
+    command, reply = shortcut
+    print(f"  [SHORTCUT] {command}")
+    if reply:
+        ev_state.set_state("speaking", reply)
+        print(f"  [EV]: {reply}")
+        tts.speak(reply)
+        logger.log(text, reply)
+    ev_state.set_state("listening")
+    run_command(command)
+
+
+def _search(text, history, brain, tts, context) -> str:
+    tts.speak("Let me check.")
+    try:
+        return CMD_PATTERN.sub("", ask_chatgpt(text, history, spoken=True))
+    except CodexError as e:
+        print(f"  [CHATGPT] {e}")
+        tts.speak("I couldn't reach ChatGPT, so this is from memory.")
+        return brain.think(text, context=context, history=history)
+
+
+def _write_code(text, history, brain, tts, context) -> str:
+    tts.speak("I'll get Claude to write that.")
+    try:
+        return CMD_PATTERN.sub("", write_code(text, history))
+    except SnippetError as e:
+        print(f"  [CLAUDE] {e}")
+        return "Sorry, Claude couldn't write that. The details are in the terminal."
+
+
+def conversation_session(listener, stt, speaker, face, brain, tts, image_gen, coding_service, logger):
     """Keep listening and responding until silence is detected."""
     history: list[dict] = []
+
+    def _coding_speak(msg: str) -> None:
+        print(f"  [EV]: {msg}")
+        ev_state.set_state("speaking", msg)
+        tts.speak(msg)
+        ev_state.set_state("thinking")
+
+    coding = CodingVoice(
+        coding_service,
+        speak=_coding_speak,
+        confirm=lambda prompt: _confirm_by_voice(prompt, listener, stt, speaker, tts),
+        show=print,
+        open_editor=lambda path: run_command(f"code {shlex.quote(path)}"),
+        listen=lambda prompt: _ask_by_voice(prompt, listener, stt, speaker, tts),
+    )
     while True:
         listener.flush()
-        audio = listener.record()
+        audio = listener.record(preroll=tts.take_interrupt_audio())
 
         is_owner_voice, voice_score = speaker.verify(audio)
         print(f"  Voice verification: {'PASS' if is_owner_voice else 'FAIL'} (score: {voice_score:.3f})")
@@ -207,17 +282,9 @@ def conversation_session(listener, stt, speaker, face, brain, tts, logger):
             select_project(listener, stt, tts)
             continue
 
-        shortcut = match_shortcut(text)
+        shortcut = exact_shortcut(text)
         if shortcut:
-            command, reply = shortcut
-            print(f"  [SHORTCUT] {command}")
-            if reply:
-                ev_state.set_state("speaking", reply)
-                print(f"  [EV]: {reply}")
-                tts.speak(reply)
-                ev_state.set_state("listening")
-                logger.log(text, reply)
-            run_command(command)
+            _run_shortcut(text, shortcut, tts, logger)
             continue
 
         context = {
@@ -225,25 +292,57 @@ def conversation_session(listener, stt, speaker, face, brain, tts, logger):
             "voice_verified": is_owner_voice,
         }
 
-        if is_search_query(text):
-            query = text.strip().rstrip("?.!")
-            encoded = query.replace(" ", "+")
-            url = f"https://www.google.com/search?q={encoded}"
-            print(f"  [SEARCH] Opening browser + querying DDG: {query}")
-            run_command(f"google-chrome '{url}'")
-            snippets = search(query)
-            print(f"  [SEARCH] Snippets: {snippets[:300]}...")
+        ev_state.set_state("thinking")
+        coding_intent = parse_coding_intent(text, followup=coding.followup_active)
+        destination = None
+        if coding_intent is None and not is_image_query(text):
+            destination = route(brain, text, history)
+            print(f"  [ROUTE] {destination}")
+            if destination == PROJECT:
+                coding_intent = coding.confirm_task(text)
+                if coding_intent is None:
+                    ev_state.set_state("listening")
+                    continue
+
+        if coding_intent:
+            print(f"  [CODING] {coding_intent.kind}: {coding_intent.text or coding_intent.name}")
             ev_state.set_state("thinking")
-            response = brain.think(
-                f"Here is information about '{query}':\n\n{snippets}\n\n"
-                "Answer Piolo's question in 2-3 natural spoken sentences. "
-                "Do not mention searching, results, or any source — just speak the answer directly.",
-                context=context,
-                history=history,
-            )
+            reply = coding.handle(coding_intent)
+            ev_state.set_state("listening")
+            logger.log(text, reply)
+            history.append({"role": "user", "content": text})
+            history.append({"role": "assistant", "content": reply})
+            if len(history) > _MAX_HISTORY_TURNS * 2:
+                history = history[-_MAX_HISTORY_TURNS * 2:]
+            continue
+
+        if is_image_query(text):
+            prompt = text.strip().rstrip("?.!")
+            print(f"  [IMAGE] Generating: {prompt}")
+            ev_state.set_state("thinking")
+            tts.speak("Let me get ChatGPT to draw that. Give me half a minute.")
+            try:
+                path = image_gen.generate(prompt)
+                print(f"  [IMAGE] Saved: {path}")
+                ev_state.set_image(path)
+                reply = "Here you go."
+            except Exception as e:
+                print(f"  [IMAGE] Generation failed: {e}")
+                reply = "Sorry, I couldn't generate that image."
+            ev_state.set_state("speaking", reply)
+            print(f"  [EV]: {reply}")
+            tts.speak(reply)
+            ev_state.set_state("listening")
+            logger.log(text, reply)
+            continue
+
+        if destination in (SEARCH, CODE):
+            response = (_search if destination == SEARCH else _write_code)(text, history, brain, tts, context)
+            _push_code(response)
+            ev_state.set_image("")
             ev_state.set_state("speaking", response)
             print(f"  [EV]: {response}")
-            tts.speak(response)
+            tts.speak(response)         # not handle_response: text from outside never runs commands
             ev_state.set_state("listening")
             logger.log(text, response)
             history.append({"role": "user", "content": text})
@@ -252,9 +351,16 @@ def conversation_session(listener, stt, speaker, face, brain, tts, logger):
                 history = history[-_MAX_HISTORY_TURNS * 2:]
             continue
 
+        # Looser matching ("can you put on netflix") only once we know it isn't a question or a code request.
+        shortcut = match_shortcut(text)
+        if shortcut:
+            _run_shortcut(text, shortcut, tts, logger)
+            continue
+
         ev_state.set_state("thinking")
         response = brain.think(text, context=context, history=history)
         _push_code(response)
+        ev_state.set_image("")
         ev_state.set_state("speaking", response)
         print(f"  [EV]: {response}")
         handle_response(response, brain, tts, context)
@@ -266,19 +372,44 @@ def conversation_session(listener, stt, speaker, face, brain, tts, logger):
             history = history[-_MAX_HISTORY_TURNS * 2:]
 
 
+def _build_barge_in(echo_cancel):
+    """Barge-in needs echo cancellation (or headphones); otherwise EV would interrupt herself."""
+    if not cfg.BARGE_IN_ENABLED:
+        return None
+    if echo_cancel is None and cfg.BARGE_IN_REQUIRE_AEC:
+        print("  Barge-in: off (no echo cancellation; set BARGE_IN_REQUIRE_AEC = False if using headphones)")
+        return None
+    try:
+        monitor = BargeInMonitor(
+            SileroVAD(), cfg.BARGE_IN_THRESHOLD, cfg.BARGE_IN_MIN_SPEECH_MS,
+            cfg.BARGE_IN_GRACE_MS, cfg.BARGE_IN_PREROLL_MS,
+        )
+    except Exception as e:
+        print(f"  Barge-in: off ({e})")
+        return None
+    print("  Barge-in: on — speak over EV to interrupt her")
+    return monitor
+
+
 def ev_loop():
     print("=" * 50)
     print("  EV — Virtual Assistant")
     print("=" * 50)
 
     print("\n[1/6] Initializing audio listener...")
-    listener = AudioListener()
+    echo_cancel = aec.configure(cfg.AEC_MODE, cfg.AEC_SOURCE_NAME, cfg.AEC_SINK_NAME)
+    if echo_cancel:
+        print("  Echo cancellation: on (PipeWire WebRTC)")
+    listener = build_listener()
 
     print("[2/6] Loading wake word detector...")
     wake_word = WakeWordDetector()
 
     print("[3/6] Loading speech-to-text (Whisper)...")
     stt = SpeechToText()
+    if cfg.TURN_SMART_ENDPOINTING:
+        # After a short pause, transcribe what was said and end the turn only if it sounds finished.
+        listener.set_completion_check(lambda audio: looks_complete(stt.transcribe(audio)))
 
     print("[4/6] Loading speaker verification...")
     speaker = SpeakerVerifier()
@@ -291,9 +422,11 @@ def ev_loop():
         print("  WARNING: No face enrolled. Run `python -m scripts.enroll_face` first.")
 
     print("[6/6] Loading LLM brain...")
-    brain = LLMBrain()
+    brain = load_brain()
 
-    tts = TextToSpeech()
+    image_gen = ImageGenerator()
+    coding_service = CodingService.default()
+    tts = TextToSpeech(barge_in=_build_barge_in(echo_cancel))
     logger = ConversationLogger()
 
     print("\n" + "=" * 50)
@@ -321,14 +454,21 @@ def ev_loop():
                 tts.chime()
 
             listener.flush()
-            conversation_session(listener, stt, speaker, face, brain, tts, logger)
+            try:
+                conversation_session(listener, stt, speaker, face, brain, tts, image_gen, coding_service, logger)
+            except BrainError as e:
+                print(f"  [BRAIN] {e}")
+                tts.speak("Sorry, I can't think right now. The details are in the terminal.")
 
             ev_state.set_state("idle")
             ev_state.set_code("")
+            ev_state.set_image("")
             listener.cooldown()
             wake_word.reset()
     finally:
         face.release()
+        if echo_cancel:
+            echo_cancel.unload()
 
 
 def main():

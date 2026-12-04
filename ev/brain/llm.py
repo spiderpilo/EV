@@ -1,9 +1,22 @@
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TextStreamer
 
 from pathlib import Path
+from typing import Callable
 
-from ev.config import LLM_MODEL, LLM_ADAPTER, SYSTEM_PROMPT
+from ev.brain.messages import build_messages
+from ev.config import LLM_MODEL, LLM_ADAPTER
+
+
+class _CallbackStreamer(TextStreamer):
+    """Hands text to a callback as it is generated."""
+
+    def __init__(self, tokenizer, on_text: Callable[[str], None]):
+        super().__init__(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        self._on_text = on_text
+
+    def on_finalized_text(self, text: str, stream_end: bool = False):
+        self._on_text(text)
 
 
 class LLMBrain:
@@ -53,27 +66,11 @@ class LLMBrain:
         context: dict | None = None,
         system_prompt: str | None = None,
         history: list[dict] | None = None,
+        on_text: Callable[[str], None] | None = None,
+        max_new_tokens: int = 512,
+        temperature: float = 0.7,
     ) -> str:
-        messages = [{"role": "system", "content": system_prompt or SYSTEM_PROMPT}]
-
-        if context:
-            context_parts = []
-            if "face_recognized" in context:
-                who = "Piolo (owner)" if context["face_recognized"] else "unknown person"
-                context_parts.append(f"You can see: {who}")
-            if "voice_verified" in context:
-                status = "verified as owner" if context["voice_verified"] else "not verified"
-                context_parts.append(f"Speaker: {status}")
-            if context_parts:
-                messages.append({
-                    "role": "system",
-                    "content": "Current perception: " + "; ".join(context_parts),
-                })
-
-        if history:
-            messages.extend(history)
-
-        messages.append({"role": "user", "content": user_message})
+        messages = build_messages(user_message, context, system_prompt, history)
 
         inputs = self._tokenizer.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_tensors="pt",
@@ -83,10 +80,9 @@ class LLMBrain:
         with torch.no_grad():
             outputs = self._model.generate(
                 **inputs,
-                max_new_tokens=256,
-                do_sample=True,
-                temperature=0.7,
-                top_p=0.9,
+                max_new_tokens=max_new_tokens,
+                **({"do_sample": True, "temperature": temperature, "top_p": 0.9} if temperature else {"do_sample": False}),
+                streamer=_CallbackStreamer(self._tokenizer, on_text) if on_text else None,
             )
 
         response = self._tokenizer.decode(

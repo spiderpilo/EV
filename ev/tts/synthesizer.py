@@ -5,7 +5,8 @@ import platform
 import numpy as np
 import sounddevice as sd
 
-from ev.config import TTS_VOICE
+from ev.config import TTS_DEVICE, TTS_VOICE
+from ev.tts.player import InterruptiblePlayer
 
 
 def _clean_for_speech(text: str) -> str:
@@ -23,15 +24,23 @@ def _clean_for_speech(text: str) -> str:
     return text.strip()
 
 SAMPLE_RATE = 24000
+# Synthesize a sentence at a time, so she starts talking before the whole reply is ready
+_SENTENCE_BREAK = r"(?<=[.!?])\s+|\n+"
 
 
 class TextToSpeech:
-    def __init__(self):
+    def __init__(self, barge_in=None):
+        """`barge_in`: optional BargeInMonitor. While EV speaks it listens for the user talking over
+        her; on interruption playback is cut and the remaining speech of that reply is skipped."""
         self._system = platform.system()
         self._pipeline = None
+        self._player = InterruptiblePlayer(SAMPLE_RATE)
+        self.barge_in = barge_in
+        self._interrupted = False
+        self._interrupt_audio: np.ndarray | None = None
         try:
             from kokoro import KPipeline
-            self._pipeline = KPipeline(lang_code='a')
+            self._pipeline = KPipeline(lang_code='a', device=TTS_DEVICE)
             print(f"  Kokoro TTS loaded. Voice: {TTS_VOICE}")
         except Exception as e:
             print(f"  Kokoro not available: {e}")
@@ -52,22 +61,48 @@ class TextToSpeech:
         sd.play(audio, samplerate=sr)
         sd.wait()
 
+    @property
+    def interrupted(self) -> bool:
+        return self._interrupted
+
+    def take_interrupt_audio(self) -> np.ndarray | None:
+        """Call when starting to listen. Returns what the user said while interrupting (if anything)
+        and re-arms speech, which stays muted from an interruption until this is called."""
+        audio, self._interrupt_audio = self._interrupt_audio, None
+        self._interrupted = False
+        return audio
+
     def speak(self, text: str):
+        if self._interrupted:
+            return                      # user cut EV off; don't keep talking over them
         text = _clean_for_speech(text)
         if not text:
             return
         if self._pipeline:
             try:
-                chunks = []
-                for _, _, audio in self._pipeline(text, voice=TTS_VOICE):
-                    chunks.append(audio)
-                if chunks:
-                    audio = np.concatenate(chunks).astype(np.float32)
-                    sd.play(audio, samplerate=SAMPLE_RATE)
-                    sd.wait()
+                chunks = (np.asarray(audio, dtype=np.float32)
+                          for _, _, audio in self._pipeline(text, voice=TTS_VOICE, split_pattern=_SENTENCE_BREAK))
+                self._play(chunks)
             except Exception as e:
                 print(f"  [TTS ERROR] {e}")
         elif self._system == "Darwin":
             subprocess.run(["say", text], check=True)
         else:
             print(f"  EV says: {text}")
+
+    def _play(self, chunks) -> None:
+        monitor = self.barge_in
+        if monitor is not None:
+            try:
+                monitor.start()
+            except Exception as e:      # e.g. mic busy: speak without barge-in rather than fail
+                print(f"  [BARGE-IN] disabled for this reply: {e}")
+                monitor = None
+        try:
+            self._player.play(chunks, should_stop=monitor.triggered.is_set if monitor else None)
+        finally:
+            captured = monitor.stop() if monitor else None
+        if monitor is not None and monitor.triggered.is_set():
+            self._interrupted = True
+            self._interrupt_audio = captured
+            print("  [BARGE-IN] Interrupted by user.")

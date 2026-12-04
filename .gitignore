@@ -15,3 +15,5 @@ tmp_audio.*
 models/ev-finetuned/
 models/wake_word/clips/
 data/conversations/
+ev/data/generated_images/
+data/coding/

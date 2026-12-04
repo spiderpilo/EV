@@ -1,6 +1,10 @@
+import re
 import subprocess
 import shutil
 import time
+
+# How the LLM asks to run a command: [CMD: df -h]
+CMD_PATTERN = re.compile(r"\[CMD:\s*(.+?)\]")
 
 DANGEROUS_PREFIXES = (
     "rm ", "rm\t", "rmdir ",
@@ -54,7 +58,7 @@ def is_dangerous(command: str) -> bool:
     return False
 
 
-def _is_gui_command(command: str) -> bool:
+def is_gui_command(command: str) -> bool:
     cmd = command.strip().split()[0] if command.strip() else ""
     for app in GUI_APPS:
         if cmd.endswith(app) or cmd == app:
@@ -65,7 +69,7 @@ def _is_gui_command(command: str) -> bool:
 
 
 def run_command(command: str, timeout: int = 15) -> tuple[bool, str]:
-    if _is_gui_command(command):
+    if is_gui_command(command):
         return _launch_gui(command)
 
     try:

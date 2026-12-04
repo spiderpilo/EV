@@ -147,7 +147,9 @@ def main():
     tokenizer.save_pretrained(str(output_dir))
 
     print(f"\nFine-tuning complete! Adapter saved to: {output_dir}")
-    print(f"\nTo use the fine-tuned model, update LLM_ADAPTER in ev/config.py:")
+    print(f"\nTo use the fine-tuned model, update ev/config.py:")
+    print(f'  LLM_BACKEND = "transformers"')
+    print(f'  LLM_MODEL = "{args.model}"')
     print(f'  LLM_ADAPTER = "{output_dir}"')
 
 

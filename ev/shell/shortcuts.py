@@ -141,6 +141,12 @@ def _resolve(entry: tuple[str, object]) -> tuple[str, str | None]:
     return command, reply
 
 
+def exact_shortcut(text: str) -> tuple[str, str | None] | None:
+    """Like match_shortcut, but only for a known phrase typed as-is (no fuzzy matching)."""
+    entry = _FLAT.get(_normalize(text))
+    return _resolve(entry) if entry else None
+
+
 def match_shortcut(text: str) -> tuple[str, str | None] | None:
     """Return (command, spoken_reply) for a known phrase, or None if not matched."""
     normalized = _normalize(text)

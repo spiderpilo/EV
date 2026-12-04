@@ -18,14 +18,17 @@ dependencies = [
     "Pillow>=10.0",
     "piper-tts>=1.4",
     "opencv-python>=4.8",
-    "duckduckgo-search>=6.0",
     "kokoro>=0.9",
     "soundfile>=0.12",
+    "silero-vad>=5.1",
 ]
 
 [project.optional-dependencies]
 ui = [
     "PyQt6>=6.6",
+]
+dev = [
+    "pytest>=8",
 ]
 fine-tune = [
     "peft>=0.10",
@@ -36,11 +39,15 @@ fine-tune = [
 
 [project.scripts]
 ev = "ev.main:main"
+EV-terminal = "ev.terminal:main"
 ev-enroll-face = "scripts.enroll_face:main"
 ev-enroll-voice = "scripts.enroll_voice:main"
 
 [tool.setuptools.packages.find]
 include = ["ev*", "scripts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [build-system]
 requires = ["setuptools>=68"]

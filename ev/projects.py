@@ -1,7 +1,7 @@
 import difflib
 from pathlib import Path
 
-REPOS_DIR = Path.home() / "Documents" / "Repos"
+REPOS_DIR = Path.home() / "Documents" / "projects"
 
 PROJECT_TRIGGERS = (
     "open my project", "open a project", "open project",
