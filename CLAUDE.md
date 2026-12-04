@@ -5,13 +5,13 @@ EV is a fully local virtual assistant. It uses face recognition, voice recogniti
 
 ## Architecture
 - `ev/main.py` — Main event loop and orchestrator
-- `ev/terminal.py` — `EV-terminal`: typed chat with the same brain/search/coding agent, no audio, camera or GUI
+- `ev/terminal.py` — `EV-terminal`: typed chat with the same agent, no audio, camera or GUI
 - `ev/config.py` — Central configuration
 - `ev/wake_word/` — Wake word detection ("EV")
 - `ev/audio/` — Microphone capture, STT (faster-whisper), speaker verification
 - `ev/vision/` — Face recognition via webcam
 - `ev/brain/` — LLM inference. `LLM_BACKEND` in config picks Ollama (default, `OLLAMA_MODEL`) or transformers + torch (for adapters from `scripts/fine_tune.py`)
-- `ev/brain/router.py` — Sorts each message: EV answers (CHAT), ChatGPT (SEARCH), or Claude (CODE / PROJECT)
+- `ev/agent/` — EV's reasoning loop, tools (files, shell, ChatGPT, Claude), safety checks and self-description (see `docs/agent.md`)
 - `ev/codex.py` — One-shot ChatGPT requests via the Codex CLI, with its shell disabled; used by `ev/search/chatgpt.py` and `ev/image/`
 - `ev/image/` — Image generation through the Codex CLI (`codex login` required)
 - `ev/tts/` — Text-to-speech output

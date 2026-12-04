@@ -1,10 +1,13 @@
 import re
-import shlex
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from ev.wake_word.detector import WakeWordDetector
+from ev.agent.loop import build_agent
+from ev.agent.prompt import build_system_prompt
+from ev.agent.tools import Frontend, Toolbox
 from ev.audio import aec
 from ev.audio.barge_in import BargeInMonitor
 from ev.audio.listener import build_listener
@@ -15,164 +18,22 @@ from ev.audio.speaker_verify import SpeakerVerifier
 from ev.vision.face_recognition import FaceRecognizer
 from ev.brain import load_brain
 from ev.brain.ollama import BrainError
-from ev.brain.router import CODE, PROJECT, SEARCH, route
 from ev.tts.synthesizer import TextToSpeech
-from ev.shell.executor import CMD_PATTERN, is_dangerous, run_command
-from ev.shell.shortcuts import exact_shortcut, match_shortcut
-from ev.search.chatgpt import ask_chatgpt
-from ev.codex import CodexError
-from ev.image.generator import ImageGenerator, is_image_query
+from ev.shell.executor import run_command
+from ev.shell.shortcuts import exact_shortcut
 from ev.coding.service import CodingService
-from ev.coding.snippet import SnippetError, write_code
-from ev.coding.voice import CodingIntent, CodingVoice, is_affirmative, parse_coding_intent
-from ev.projects import PROJECT_TRIGGERS, list_projects, match_project, open_project
+from ev.coding.voice import is_affirmative
 from ev import config as cfg
-from ev.config import LISTEN_DURATION_SEC, TERMINAL_SYSTEM_PROMPT, INTRO_TRIGGERS, INTRO_SCRIPT
+from ev.config import LISTEN_DURATION_SEC, INTRO_TRIGGERS, INTRO_SCRIPT
 from ev.logger import ConversationLogger
 from ev.ui import state as ev_state
 
 CODE_PATTERN = re.compile(r"```(?:\w*\n)?([\s\S]*?)```")
-TERMINAL_KEYWORDS = ("terminal", "termin")
-EXIT_TRIGGERS = ("exit terminal", "exit", "quit", "stop", "leave terminal")
-
 
 def _push_code(response: str) -> None:
     """If the response contains a code block, send it to the pet panel."""
     match = CODE_PATTERN.search(response)
     ev_state.set_code(match.group(1).strip() if match else "")
-
-
-def is_terminal_trigger(text: str) -> bool:
-    words = text.strip().lower().rstrip(".").split()
-    return any(w.startswith(k) for w in words for k in TERMINAL_KEYWORDS) and \
-           any(w.startswith("mod") for w in words)
-
-
-def handle_response(response, brain, tts, context):
-    match = CMD_PATTERN.search(response)
-    if not match:
-        tts.speak(response)
-        return
-
-    command = match.group(1).strip()
-    spoken_part = CMD_PATTERN.sub("", response).strip()
-
-    if is_dangerous(command):
-        msg = f"That command looks dangerous: {command}. I'm not going to run that."
-        print(f"  [EV]: {msg}")
-        tts.speak(msg)
-        return
-
-    print(f"  [SHELL] Running: {command}")
-    if spoken_part:
-        tts.speak(spoken_part)
-
-    success, output = run_command(command)
-    print(f"  [SHELL] Output: {output[:500]}")
-
-    followup = brain.think(
-        f"I ran the command: {command}\n\nOutput:\n{output}\n\nSummarize the result briefly for Piolo.",
-        context=context,
-    )
-    print(f"  [EV]: {followup}")
-    tts.speak(followup)
-
-
-def select_project(listener, stt, tts):
-    projects = list_projects()
-    if not projects:
-        tts.speak("I couldn't find any projects in your projects folder.")
-        return
-
-    print(f"  [PROJECTS] Found: {', '.join(projects)}")
-    tts.speak("Which project?")
-
-    audio = listener.record(duration=LISTEN_DURATION_SEC, preroll=tts.take_interrupt_audio())
-    spoken = stt.transcribe(audio).strip()
-    print(f"  [PROJECTS] You said: \"{spoken}\"")
-
-    if not spoken:
-        tts.speak("I didn't catch that.")
-        return
-
-    match = match_project(spoken, projects)
-    if not match:
-        tts.speak(f"I couldn't find a project matching {spoken}.")
-        return
-
-    cmd = open_project(match)
-    print(f"  [PROJECTS] Opening: {cmd}")
-    tts.speak(f"Opening {match}.")
-    run_command(cmd)
-
-
-def terminal_mode(listener, stt, speaker, brain, tts):
-    print("\n  [TERMINAL MODE] Activated — listening for commands...")
-    tts.speak("Terminal mode activated.")
-
-    while True:
-        audio = listener.record(duration=LISTEN_DURATION_SEC, preroll=tts.take_interrupt_audio())
-
-        is_owner, _ = speaker.verify(audio)
-        if not is_owner:
-            continue
-
-        text = stt.transcribe(audio)
-        text_lower = text.strip().lower().rstrip(".")
-
-        if not text or text_lower in ("", ".", ".."):
-            continue
-
-        print(f"  [TERMINAL] You said: \"{text}\"")
-
-        if text_lower in EXIT_TRIGGERS:
-            print("  [TERMINAL MODE] Deactivated.")
-            tts.speak("Leaving terminal mode.")
-            return
-
-        shortcut = match_shortcut(text)
-        if shortcut:
-            command, reply = shortcut
-            print(f"  [SHORTCUT] {command}")
-            is_shortcut = True
-        else:
-            response = brain.think(text, system_prompt=TERMINAL_SYSTEM_PROMPT)
-            print(f"  [EV]: {response}")
-            match = CMD_PATTERN.search(response)
-            if not match:
-                tts.speak(response)
-                continue
-            command, reply, is_shortcut = match.group(1).strip(), None, False
-
-        if is_dangerous(command):
-            msg = "That command looks dangerous. I won't run it."
-            print(f"  [EV]: {msg}")
-            tts.speak(msg)
-            continue
-
-        if reply:
-            print(f"  [EV]: {reply}")
-            tts.speak(reply)
-        elif not is_shortcut:
-            announce = brain.think(
-                f"You are about to run this command: {command}\n"
-                "Say ONE short sentence about what you're doing.",
-            )
-            print(f"  [EV]: {announce}")
-            tts.speak(announce)
-
-        print(f"  [SHELL] Running: {command}")
-        success, output = run_command(command)
-        print(f"  [SHELL] Output: {output[:500]}")
-
-        followup = brain.think(
-            f"I ran: {command}\n\nOutput:\n{output}\n\nRead back the result briefly.",
-        )
-        print(f"  [EV]: {followup}")
-        tts.speak(followup)
-
-
-_MAX_HISTORY_TURNS = 10  # keep last N user+assistant pairs
 
 
 def _ask_by_voice(prompt, listener, stt, speaker, tts) -> str:
@@ -183,7 +44,7 @@ def _ask_by_voice(prompt, listener, stt, speaker, tts) -> str:
     if not is_owner:
         return ""
     answer = stt.transcribe(audio)
-    print(f"  [CODING] Answer: \"{answer}\"")
+    print(f"  Answer: \"{answer}\"")
     return answer
 
 
@@ -192,55 +53,41 @@ def _confirm_by_voice(prompt, listener, stt, speaker, tts) -> bool:
     return is_affirmative(_ask_by_voice(prompt, listener, stt, speaker, tts))
 
 
-def _run_shortcut(text, shortcut, tts, logger) -> None:
+def _say(text: str, tts) -> None:
+    print(f"  [EV]: {text}")
+    ev_state.set_state("speaking", text)
+    tts.speak(text)
+
+
+def _run_shortcut(shortcut, tts) -> str:
     command, reply = shortcut
     print(f"  [SHORTCUT] {command}")
     if reply:
-        ev_state.set_state("speaking", reply)
-        print(f"  [EV]: {reply}")
-        tts.speak(reply)
-        logger.log(text, reply)
-    ev_state.set_state("listening")
-    run_command(command)
+        _say(reply, tts)
+        run_command(command)
+    else:
+        _, reply = run_command(command)
+        _say(reply, tts)
+    return reply
 
 
-def _search(text, history, brain, tts, context) -> str:
-    tts.speak("Let me check.")
-    try:
-        return CMD_PATTERN.sub("", ask_chatgpt(text, history, spoken=True))
-    except CodexError as e:
-        print(f"  [CHATGPT] {e}")
-        tts.speak("I couldn't reach ChatGPT, so this is from memory.")
-        return brain.think(text, context=context, history=history)
-
-
-def _write_code(text, history, brain, tts, context) -> str:
-    tts.speak("I'll get Claude to write that.")
-    try:
-        return CMD_PATTERN.sub("", write_code(text, history))
-    except SnippetError as e:
-        print(f"  [CLAUDE] {e}")
-        return "Sorry, Claude couldn't write that. The details are in the terminal."
-
-
-def conversation_session(listener, stt, speaker, face, brain, tts, image_gen, coding_service, logger):
-    """Keep listening and responding until silence is detected."""
-    history: list[dict] = []
-
-    def _coding_speak(msg: str) -> None:
-        print(f"  [EV]: {msg}")
-        ev_state.set_state("speaking", msg)
-        tts.speak(msg)
+def _voice_agent(brain, coding_service, listener, stt, speaker, tts):
+    def say(text: str) -> None:
+        _say(text, tts)
         ev_state.set_state("thinking")
 
-    coding = CodingVoice(
-        coding_service,
-        speak=_coding_speak,
+    frontend = Frontend(
+        note=lambda text: print(f"  {text}"),
+        say=say,
         confirm=lambda prompt: _confirm_by_voice(prompt, listener, stt, speaker, tts),
-        show=print,
-        open_editor=lambda path: run_command(f"code {shlex.quote(path)}"),
-        listen=lambda prompt: _ask_by_voice(prompt, listener, stt, speaker, tts),
+        show_code=_push_code,
+        show_image=ev_state.set_image,
     )
+    return build_agent(brain, Toolbox(frontend, coding_service), build_system_prompt(voice=True, cwd=Path.home()))
+
+
+def conversation_session(listener, stt, speaker, face, tts, agent, logger):
+    """Keep listening and responding until silence is detected."""
     while True:
         listener.flush()
         audio = listener.record(preroll=tts.take_interrupt_audio())
@@ -266,110 +113,20 @@ def conversation_session(listener, stt, speaker, face, brain, tts, image_gen, co
 
         text_lower = text.strip().lower().rstrip(".")
 
-        if is_terminal_trigger(text_lower):
-            terminal_mode(listener, stt, speaker, brain, tts)
-            continue
-
-        if text_lower in INTRO_TRIGGERS:
-            ev_state.set_state("speaking", INTRO_SCRIPT)
-            print(f"  [EV]: {INTRO_SCRIPT}")
-            tts.speak(INTRO_SCRIPT)
-            ev_state.set_state("listening")
-            logger.log(text, INTRO_SCRIPT)
-            continue
-
-        if any(text_lower.startswith(t) for t in PROJECT_TRIGGERS):
-            select_project(listener, stt, tts)
-            continue
-
         shortcut = exact_shortcut(text)
-        if shortcut:
-            _run_shortcut(text, shortcut, tts, logger)
-            continue
-
-        context = {
-            "face_recognized": is_owner_face,
-            "voice_verified": is_owner_voice,
-        }
-
-        ev_state.set_state("thinking")
-        coding_intent = parse_coding_intent(text, followup=coding.followup_active)
-        destination = None
-        if coding_intent is None and not is_image_query(text):
-            destination = route(brain, text, history)
-            print(f"  [ROUTE] {destination}")
-            if destination == PROJECT:
-                coding_intent = coding.confirm_task(text)
-                if coding_intent is None:
-                    ev_state.set_state("listening")
-                    continue
-
-        if coding_intent:
-            print(f"  [CODING] {coding_intent.kind}: {coding_intent.text or coding_intent.name}")
-            ev_state.set_state("thinking")
-            reply = coding.handle(coding_intent)
-            ev_state.set_state("listening")
-            logger.log(text, reply)
-            history.append({"role": "user", "content": text})
-            history.append({"role": "assistant", "content": reply})
-            if len(history) > _MAX_HISTORY_TURNS * 2:
-                history = history[-_MAX_HISTORY_TURNS * 2:]
-            continue
-
-        if is_image_query(text):
-            prompt = text.strip().rstrip("?.!")
-            print(f"  [IMAGE] Generating: {prompt}")
-            ev_state.set_state("thinking")
-            tts.speak("Let me get ChatGPT to draw that. Give me half a minute.")
-            try:
-                path = image_gen.generate(prompt)
-                print(f"  [IMAGE] Saved: {path}")
-                ev_state.set_image(path)
-                reply = "Here you go."
-            except Exception as e:
-                print(f"  [IMAGE] Generation failed: {e}")
-                reply = "Sorry, I couldn't generate that image."
-            ev_state.set_state("speaking", reply)
-            print(f"  [EV]: {reply}")
-            tts.speak(reply)
-            ev_state.set_state("listening")
-            logger.log(text, reply)
-            continue
-
-        if destination in (SEARCH, CODE):
-            response = (_search if destination == SEARCH else _write_code)(text, history, brain, tts, context)
-            _push_code(response)
+        if text_lower in INTRO_TRIGGERS:
+            reply = INTRO_SCRIPT
+            _say(reply, tts)
+        elif shortcut:
+            reply = _run_shortcut(shortcut, tts)
+        else:
+            ev_state.set_code("")
             ev_state.set_image("")
-            ev_state.set_state("speaking", response)
-            print(f"  [EV]: {response}")
-            tts.speak(response)         # not handle_response: text from outside never runs commands
-            ev_state.set_state("listening")
-            logger.log(text, response)
-            history.append({"role": "user", "content": text})
-            history.append({"role": "assistant", "content": response})
-            if len(history) > _MAX_HISTORY_TURNS * 2:
-                history = history[-_MAX_HISTORY_TURNS * 2:]
-            continue
-
-        # Looser matching ("can you put on netflix") only once we know it isn't a question or a code request.
-        shortcut = match_shortcut(text)
-        if shortcut:
-            _run_shortcut(text, shortcut, tts, logger)
-            continue
-
-        ev_state.set_state("thinking")
-        response = brain.think(text, context=context, history=history)
-        _push_code(response)
-        ev_state.set_image("")
-        ev_state.set_state("speaking", response)
-        print(f"  [EV]: {response}")
-        handle_response(response, brain, tts, context)
+            ev_state.set_state("thinking")
+            reply = agent.respond(text)
+            _say(reply, tts)
         ev_state.set_state("listening")
-        logger.log(text, response)
-        history.append({"role": "user", "content": text})
-        history.append({"role": "assistant", "content": response})
-        if len(history) > _MAX_HISTORY_TURNS * 2:
-            history = history[-_MAX_HISTORY_TURNS * 2:]
+        logger.log(text, reply)
 
 
 def _build_barge_in(echo_cancel):
@@ -424,9 +181,9 @@ def ev_loop():
     print("[6/6] Loading LLM brain...")
     brain = load_brain()
 
-    image_gen = ImageGenerator()
-    coding_service = CodingService.default()
     tts = TextToSpeech(barge_in=_build_barge_in(echo_cancel))
+    agent = _voice_agent(brain, CodingService.default(), listener, stt, speaker, tts)
+    agent.warm_up()
     logger = ConversationLogger()
 
     print("\n" + "=" * 50)
@@ -455,7 +212,7 @@ def ev_loop():
 
             listener.flush()
             try:
-                conversation_session(listener, stt, speaker, face, brain, tts, image_gen, coding_service, logger)
+                conversation_session(listener, stt, speaker, face, tts, agent, logger)
             except BrainError as e:
                 print(f"  [BRAIN] {e}")
                 tts.speak("Sorry, I can't think right now. The details are in the terminal.")

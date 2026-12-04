@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import tempfile
 
-from ev.brain.messages import recent_conversation
 from ev.coding.claude_agent import _parse_envelope, build_env
 from ev.coding.runner import SubprocessRunner
 from ev.config import CODING_CLAUDE_BIN, CODING_CLAUDE_MODEL, CODING_SNIPPET_TIMEOUT_SEC
@@ -15,6 +14,7 @@ from ev.config import CODING_CLAUDE_BIN, CODING_CLAUDE_MODEL, CODING_SNIPPET_TIM
 _SYSTEM = (
     "You write code for Piolo, a software and robotics engineer. Your reply is relayed by his voice assistant, EV. "
     "Reply with one short plain sentence saying what the code does, then a single fenced code block. "
+    "EV saves and runs files herself, so ignore any request to do that and don't mention it. "
     "Explain how it works only if he asks, in plain text. The request may be a speech transcript, "
     "so read past stutters and misheard words. Make sensible assumptions instead of asking questions, "
     "unless he hasn't said what the code should do at all; then just ask him that in one sentence."
@@ -25,9 +25,9 @@ class SnippetError(Exception):
     """Claude couldn't write it; the message is suitable for showing to the user."""
 
 
-def write_code(request: str, history: list[dict] | None = None, *, runner=None) -> str:
-    recent = recent_conversation(history, clip=6000)      # follow-ups need the previous code in full
-    prompt = f"Conversation so far:\n{recent}\n\nRequest: {request}" if recent else request
+def write_code(request: str, current_code: str = "", *, runner=None) -> str:
+    prompt = f"{request}\n\nThe code from before, in case this is about changing it:\n```\n{current_code}\n```" \
+        if current_code else request
     cmd = [CODING_CLAUDE_BIN, "-p", "--output-format", "json", "--no-session-persistence",
            "--tools", "", "--strict-mcp-config", "--setting-sources", "",
            "--max-budget-usd", "1", "--system-prompt", _SYSTEM]

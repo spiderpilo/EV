@@ -1,23 +1,6 @@
-import re
 import subprocess
 import shutil
 import time
-
-# How the LLM asks to run a command: [CMD: df -h]
-CMD_PATTERN = re.compile(r"\[CMD:\s*(.+?)\]")
-
-DANGEROUS_PREFIXES = (
-    "rm ", "rm\t", "rmdir ",
-    "sudo ", "su ",
-    "kill ", "killall ", "pkill ",
-    "mkfs", "dd ",
-    "chmod 777", "chown ",
-    "> /dev/", "mv /",
-    "shutdown", "reboot", "poweroff",
-    ":(){ :|:& };:",
-)
-
-HANGING_FLAGS = (" -f", " --follow", " -w", " --watch", " tail -f")
 
 GUI_APPS = (
     "google-chrome", "chromium", "firefox",
@@ -40,22 +23,6 @@ _WM_CLASS = {
     "slack":         "slack",
     "nautilus":      "org.gnome.nautilus",
 }
-
-
-def is_dangerous(command: str) -> bool:
-    cmd = command.strip().lstrip("&|;")
-    for prefix in DANGEROUS_PREFIXES:
-        if cmd.startswith(prefix):
-            return True
-    for part in command.split("|"):
-        part = part.strip()
-        for prefix in DANGEROUS_PREFIXES:
-            if part.startswith(prefix):
-                return True
-    for flag in HANGING_FLAGS:
-        if flag in command:
-            return True
-    return False
 
 
 def is_gui_command(command: str) -> bool:

@@ -101,43 +101,17 @@ Actions: `coding.list_projects`, `coding.select_project`, `coding.create_project
 `coding.run_task`, `coding.ask_question`, `coding.status`. Failures return
 `{"ok": False, "error": ...}` instead of raising.
 
-## Voice commands
+## How EV uses it
 
-Wired into `conversation_session` in [ev/main.py](../ev/main.py) via [ev/coding/voice.py](../ev/coding/voice.py).
-These phrases are matched deterministically, before anything else looks at the message. Say the wake word first
-as usual.
+EV decides by herself when to involve Claude (see [agent.md](agent.md)); there are no fixed phrases.
 
-Anything that doesn't match is sorted by the local LLM ([ev/brain/router.py](../ev/brain/router.py)) into:
+- `claude_work_on_project` uses this subsystem: it finds the project by name, then runs a task, asks a read-only
+  question, or creates a project first.
+- `ask_claude_to_code` is for code that isn't for a project ([ev/coding/snippet.py](../ev/coding/snippet.py)). Claude
+  gets no tools there; EV shows the code and saves it if asked.
 
-- **CODE** — code that isn't for a project ("write me a blink sketch", "switch it to pin 2"). Claude writes it with
-  no tools, so it can only reply with text ([ev/coding/snippet.py](../ev/coding/snippet.py)).
-- **PROJECT** — sounds like a change to a project ("add a login page to my site"). EV asks before handing it to
-  Claude in the selected project.
-- **SEARCH** — needs the internet; ChatGPT answers it through the Codex CLI.
-- **CHAT** — EV answers herself.
-
-| You say | EV does |
-|---|---|
-| "Create a new Python project called telemetry dashboard" | Creates `~/Documents/projects/telemetry-dashboard`, registers and selects it |
-| "…called telemetry dashboard **and** add a login page" | Same, then hands the rest to Claude as the first task |
-| "Open the robot project" / "select the robot project" | Selects it (`open` also launches VS Code). Unknown names are fuzzy-matched; an empty registry auto-discovers first |
-| "Have Claude add object tracking" (also "tell / ask / get / let Claude …") | Runs a task in the selected project |
-| "What exactly did Claude change?" / "Why did Claude use FastAPI?" | Read-only question |
-| "Why did you implement it this way?" | Read-only question — only within 15 minutes after a task, so it doesn't hijack normal chat |
-
-What EV says back is built from the validated report (status, summary, file counts, test result,
-warning count), not from free-form model text. The full report prints to the terminal and is logged.
-Tasks block the conversation while Claude works (typically 15 s–several min); the pet shows "thinking".
-
-**Approvals by voice.** If a request touches an approval category (e.g. "commit and git push"), EV says what
-it needs and asks for a yes/no. Only the **voice-verified owner's** clear "yes" counts; any "no"/"cancel", silence,
-or an unverified voice cancels. Blocked categories (sudo, SSH keys, …) are refused outright.
-
-Creation phrases are flexible ("make a new project in my documents called my website", "I'd like to create a personal website using React", or just "start a new project"); anything missing (name, what to build) EV asks for by voice. "in my documents" creates it directly in `~/Documents`, otherwise in `~/Documents/projects`.
-
-Limits: "Claude" misheard as "cloud" is tolerated only in imperative phrasing ("have cloud add…"); questions
-need the literal word. Project names come from speech-to-text, so odd names are best created from the CLI.
-Terminal mode is not wired in.
+If a request touches an approval category (e.g. "commit and git push"), EV asks for a yes or no. By voice, only the
+voice-verified owner's clear "yes" counts. Blocked categories (sudo, SSH keys, ...) are refused outright.
 
 ## What EV gets back
 

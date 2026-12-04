@@ -46,6 +46,9 @@ ev-enroll-voice = "scripts.enroll_voice:main"
 [tool.setuptools.packages.find]
 include = ["ev*", "scripts*"]
 
+[tool.setuptools.package-data]
+"ev.agent" = ["bin/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

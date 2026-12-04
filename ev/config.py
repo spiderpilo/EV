@@ -21,13 +21,33 @@ LISTEN_DURATION_SEC = 5
 LLM_BACKEND = "ollama"
 # Gemma 4 12B at 3-bit: the best conversationalist that fits an 8 GB card next to the desktop (~5.6 GB).
 # "gemma4:e4b-it-qat" is faster and needs only ~3 GB, but is a bit less natural.
-OLLAMA_MODEL = "hf.co/unsloth/gemma-4-12b-it-GGUF:Q3_K_S"
+OLLAMA_MODEL = "ev-brain"
+# EV creates OLLAMA_MODEL from this the first time: same weights, plus the proper Gemma 4 chat format.
+# Set it to None if OLLAMA_MODEL is a model from the Ollama library. After changing it: ollama rm ev-brain
+OLLAMA_BASE_MODEL = "hf.co/unsloth/gemma-4-12b-it-GGUF:Q3_K_S"
+OLLAMA_FORMAT = "gemma4"            # renderer/parser of the base model's family
+LLM_DESCRIPTION = "Gemma 4, a 12-billion-parameter model made by Google"    # what EV says she runs on
 OLLAMA_URL = "http://127.0.0.1:11434"
-OLLAMA_CONTEXT = 8192               # tokens of conversation; larger costs more VRAM
+OLLAMA_CONTEXT = 16384              # tokens of conversation; larger costs more VRAM
 OLLAMA_GPU_LAYERS = 99              # whole model on the GPU (twice as fast as Ollama's cautious split);
                                     # EV falls back to that split if it doesn't fit. None = always let Ollama decide
 OLLAMA_BATCH = 256                  # smaller than the default to save VRAM
+LLM_TEMPERATURE = 0.8
+LLM_MIN_P = 0.1                     # drops unlikely words; without it the 3-bit model now and then writes garbage
 OLLAMA_KEEP_ALIVE = "30m"           # free the VRAM after this long without talking to EV
+
+# --- Reasoning loop and computer access (ev/agent) ------------------------------
+DECISION_TEMPERATURE = 0.2          # how much chance there is in choosing actions (her talking stays livelier)
+AGENT_MAX_STEPS = 15                # actions in a row before EV gives up
+AGENT_MAX_NEW_TOKENS = 2048
+DECISION_MAX_NEW_TOKENS = 1500      # limits how long a note EV can write in one go
+AGENT_HISTORY_CHARS = 24000         # about half of OLLAMA_CONTEXT
+AGENT_KEEP_RESULT_CHARS = 800       # of each action's result, once the message has been answered
+COMMAND_TIMEOUT_SEC = 120
+BACKUP_DIR = DATA_DIR / "backups"   # old versions of files EV changes
+# "risky": EV asks before deleting, sudo, sending data out, touching keys, ... and does the rest straight away.
+# "always": asks before every change.  "never": full access without questions.
+CONFIRM_ACTIONS = "risky"
 
 LLM_MODEL = "Qwen/Qwen2.5-Coder-3B-Instruct"
 LLM_ADAPTER = str(PROJECT_ROOT / "models" / "ev-coder-finetuned")
@@ -85,7 +105,7 @@ TTS_DEVICE = "cpu"                  # faster than real time on CPU, and leaves ~
 FACE_RECOGNITION_TOLERANCE = 0.6
 SPEAKER_VERIFICATION_THRESHOLD = 0.25
 
-_PERSONA = (
+PERSONA = (
     "You are EV, Piolo's personal AI assistant and companion. "
     "Piolo is a software engineer and physical AI / robotics specialist. "
     "You are warm, curious and quick-witted, with your own opinions, and you talk like a close friend who happens "
@@ -96,45 +116,14 @@ _PERSONA = (
     "Never invent memories or facts about Piolo; if you don't know something, say so. "
 )
 
-_HELPERS = (
-    "You have helpers that take over by themselves when they're needed: ChatGPT looks things up online and draws "
-    "pictures, and Claude writes all code and works in his projects. So if he asks whether you can do those, say yes "
-    "and tell him to just ask. Never write code yourself and never pretend to have looked something up. "
-)
+# Only for LLM_BACKEND = "transformers", which can talk but has no tools. The real prompt is ev/agent/prompt.py.
+SYSTEM_PROMPT = PERSONA + "Keep replies to one to three short spoken sentences. Always respond in English, no matter what."
 
-SYSTEM_PROMPT = _PERSONA + (
-    "You are talking out loud: usually one to three short sentences, in plain spoken English, "
-    "with no lists, headings, emoji or markdown. Go longer only when he asks for detail. "
-    "You can see through a webcam and hear through a microphone. "
-    + _HELPERS +
-    "Always respond in English, no matter what."
-)
-
-# Typed chat (EV-terminal): no voice, camera or spoken-length limits.
-CHAT_MAX_NEW_TOKENS = 2048
-CHAT_SYSTEM_PROMPT = _PERSONA + (
-    "He is typing to you in a terminal, so you cannot see or hear him right now. "
-    "Keep casual chat short and write plain text without markdown. "
-    + _HELPERS +
-    "Only when Piolo asks you to do or check something on this Linux computer, "
-    "reply with a single shell command written as [CMD: the command]. "
-    "Always respond in English, no matter what."
-)
-
-INTRO_TRIGGERS = (
-    "introduce yourself", "who are you", "what are you",
-    "tell me about yourself", "what's your name", "what is your name",
-)
+# The scripted introduction. Other questions about herself are answered by EV (see ev/agent/prompt.py).
+INTRO_TRIGGERS = ("introduce yourself",)
 
 INTRO_SCRIPT = (
     "My name is EV — I'm Piolo's personal AI assistant. "
     "I'm made to help him with his daily tasks, "
     "and we specialize in AI, robotics, and software engineering."
-)
-
-TERMINAL_SYSTEM_PROMPT = (
-    "You are EV, a virtual assistant with access to Piolo's Linux terminal. "
-    "The user is in terminal mode. Translate their request into a single Linux shell command. "
-    "Respond ONLY with [CMD: the command] and nothing else. "
-    "If you can't figure out a command, say so briefly."
 )

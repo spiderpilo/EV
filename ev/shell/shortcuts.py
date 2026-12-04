@@ -1,8 +1,6 @@
 """
-Hard-coded voice shortcuts for terminal mode.
-
-Checked before the LLM so common commands are instant and reliable.
-Add new entries to SHORTCUTS or extend match_shortcut() for dynamic patterns.
+Hard-coded shortcuts, checked before the LLM so the most common requests are instant.
+Add new entries to SHORTCUTS.
 """
 import random
 
@@ -100,35 +98,6 @@ for phrases, entry in SHORTCUTS.items():
         _FLAT[phrase.lower().strip()] = entry
 
 
-OPEN_INTENTS = (
-    "open", "launch", "start", "pull up", "load", "go to",
-    "navigate to", "show me", "bring up", "put on", "watch",
-    "can you open", "can you launch", "can you pull up",
-    "could you open", "please open", "hey open",
-)
-
-_KEYWORDS: dict[str, str] = {
-    "youtube": "open youtube",
-    "gmail": "open gmail",
-    "email": "open gmail",
-    "github": "open github",
-    "reddit": "open reddit",
-    "twitter": "open twitter",
-    "netflix": "open netflix",
-    "spotify": "open spotify",
-    "discord": "open discord",
-    "chatgpt": "open chatgpt",
-    "chat gpt": "open chatgpt",
-    "maps": "open maps",
-    "google maps": "open maps",
-    "chrome": "open chrome",
-    "vscode": "open vs code",
-    "vs code": "open vs code",
-    "files": "open files",
-    "file manager": "open files",
-}
-
-
 def _normalize(text: str) -> str:
     return text.lower().strip().rstrip("?.!")
 
@@ -142,40 +111,6 @@ def _resolve(entry: tuple[str, object]) -> tuple[str, str | None]:
 
 
 def exact_shortcut(text: str) -> tuple[str, str | None] | None:
-    """Like match_shortcut, but only for a known phrase typed as-is (no fuzzy matching)."""
+    """Return (command, reply) if the message is exactly a known phrase. EV handles every other wording."""
     entry = _FLAT.get(_normalize(text))
     return _resolve(entry) if entry else None
-
-
-def match_shortcut(text: str) -> tuple[str, str | None] | None:
-    """Return (command, spoken_reply) for a known phrase, or None if not matched."""
-    normalized = _normalize(text)
-
-    # 1. Exact match
-    if normalized in _FLAT:
-        return _resolve(_FLAT[normalized])
-
-    # 2. Substring match — "hey can you open netflix for me" contains "open netflix"
-    for phrase, entry in _FLAT.items():
-        if phrase in normalized:
-            return _resolve(entry)
-
-    # 3. Intent + keyword — "put on netflix" → find "netflix" + open intent
-    for keyword, shortcut_key in _KEYWORDS.items():
-        if keyword in normalized:
-            has_intent = any(intent in normalized for intent in OPEN_INTENTS)
-            is_standalone = normalized.strip() == keyword
-            if has_intent or is_standalone:
-                if shortcut_key in _FLAT:
-                    return _resolve(_FLAT[shortcut_key])
-
-    # 4. Dynamic: open intent + unknown site word → chrome URL
-    for intent in OPEN_INTENTS:
-        if normalized.startswith(intent + " "):
-            site = normalized[len(intent):].strip().split()[0] if normalized[len(intent):].strip() else ""
-            if site and site.isalpha():
-                url = f"{site}.com"
-                label = site.capitalize()
-                return f"google-chrome https://{url}", f"Opening {label}."
-
-    return None

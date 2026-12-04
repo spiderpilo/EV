@@ -1,0 +1,3 @@
+#!/bin/sh
+# First on PATH for EV's commands: keep a copy (name.~1~) of anything that would be replaced.
+exec /usr/bin/mv --backup=numbered "$@"
