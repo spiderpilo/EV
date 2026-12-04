@@ -12,8 +12,7 @@ dist/
 build/
 .model_cache/
 tmp_audio.*
-models/ev-finetuned/
-models/wake_word/clips/
+models/
 data/conversations/
 ev/data/generated_images/
 data/coding/
